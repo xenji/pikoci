@@ -92,6 +92,7 @@ func (q *PikoCI) CreateJobBuild(ctx context.Context, tc, pc, jn string, b build.
 	if jErr == nil {
 		q.supersedeOlderBuilds(ctx, tc, pc, jn, j, b.ID, b.Status)
 	}
+	q.pruneOldBuilds(ctx, tc, pc, jn)
 
 	if b.Status != build.WaitingForApproval {
 		q.Notifier.Notify()
@@ -465,6 +466,7 @@ func (q *PikoCI) CreateRetryJobBuild(ctx context.Context, tc, pc, jn, parentBuil
 	if j.Interruptible {
 		q.cancelOlderBuilds(ctx, tc, pc, jn, b.ID, false)
 	}
+	q.pruneOldBuilds(ctx, tc, pc, jn)
 
 	return &b, nil
 }
@@ -641,6 +643,23 @@ func (q *PikoCI) cancelQueuedBuild(ctx context.Context, pc, jn string, b *build.
 func (q *PikoCI) logSuperseded(pc, jn, buildNumber string) {
 	q.logger.Info("cancelled superseded build",
 		"pipeline", pc, "job", jn, "build_number", buildNumber)
+}
+
+// pruneOldBuilds deletes the job's finished builds beyond the newest KeepBuilds
+// (--keep-builds). Zero keeps every build. A failure is logged: the new build
+// stands either way.
+func (q *PikoCI) pruneOldBuilds(ctx context.Context, tc, pc, jn string) {
+	if q.KeepBuilds <= 0 {
+		return
+	}
+	n, err := q.Builds.DeleteOldFinished(ctx, tc, pc, jn, q.KeepBuilds)
+	if err != nil {
+		q.logger.Error("failed to delete old builds", "pipeline", pc, "job", jn, "error", err)
+		return
+	}
+	if n > 0 {
+		q.logger.Info("deleted old builds", "pipeline", pc, "job", jn, "count", n, "keep", q.KeepBuilds)
+	}
 }
 
 // notifyNextPendingBuild finds the oldest pending build for the job and sends a
@@ -929,6 +948,7 @@ func (q *PikoCI) evaluateJobDownstream(ctx context.Context, tc, pn, completedJob
 	}
 	if triggered {
 		q.supersedeOlderBuilds(ctx, tc, pn, j.Name, j, createdBuildID, createdStatus)
+		q.pruneOldBuilds(ctx, tc, pn, j.Name)
 	}
 	if triggered && j.ApproveLabel == "" {
 		q.Notifier.Notify()
