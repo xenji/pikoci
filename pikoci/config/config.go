@@ -45,4 +45,6 @@ type Config struct {
 	DefaultCheckInterval string `mapstructure:"default-check-interval"`
 
 	KeepBuilds int `mapstructure:"keep-builds"`
+
+	KeepVersions int `mapstructure:"keep-versions"`
 }
