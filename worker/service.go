@@ -2827,6 +2827,12 @@ func (w *Worker) runRunner(ctx context.Context, ru runner.Runner, cwd string, rc
 	}
 
 	cmd := exec.CommandContext(ctx, cmdPath, args...)
+	// On cancel or timeout, SIGTERM the task's whole process tree, not only
+	// its direct child; Wait returns at most taskKillGrace later, and
+	// whatever is still running then gets SIGKILL below.
+	startInOwnProcessGroup(cmd)
+	cmd.Cancel = func() error { return terminateProcessGroup(cmd) }
+	cmd.WaitDelay = taskKillGrace
 	cmd.Dir = cwd
 	cmd.Env = cmd.Environ()
 	for k, v := range envs {
@@ -2875,6 +2881,9 @@ func (w *Worker) runRunner(ctx context.Context, ru runner.Runner, cwd string, rc
 	}
 
 	err := cmd.Wait()
+	if ctx.Err() != nil {
+		killProcessGroup(cmd)
+	}
 	if ticker != nil {
 		ticker.Stop()
 	}
@@ -2919,6 +2928,10 @@ func (w *Worker) runRunner(ctx context.Context, ru runner.Runner, cwd string, rc
 
 	return out, duration, err
 }
+
+// taskKillGrace is how long a cancelled or timed-out task's processes get
+// between SIGTERM and SIGKILL. A variable so that tests can shorten it.
+var taskKillGrace = 30 * time.Second
 
 // dockerRunLabel marks the container of one docker run, with a value unique
 // to that run.
