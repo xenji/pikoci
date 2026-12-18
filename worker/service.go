@@ -96,6 +96,9 @@ type Worker struct {
 	GRPCAddr string
 	// WorkerToken is the JWT token used for gRPC registration.
 	WorkerToken string
+	// TaskKillGrace is how long a cancelled or timed-out step's processes get
+	// between SIGTERM and SIGKILL. Zero means DefaultTaskKillGrace.
+	TaskKillGrace time.Duration
 
 	// grpcClient is the gRPC client for the WorkerService.
 	grpcClient workerv1.WorkerServiceClient
@@ -2827,6 +2830,12 @@ func (w *Worker) runRunner(ctx context.Context, ru runner.Runner, cwd string, rc
 	}
 
 	cmd := exec.CommandContext(ctx, cmdPath, args...)
+	// On cancel or timeout, SIGTERM the task's whole process tree, not only
+	// its direct child; Wait returns at most the kill grace later, and
+	// whatever is still running then gets SIGKILL below.
+	startInOwnProcessGroup(cmd)
+	cmd.Cancel = func() error { return terminateProcessGroup(cmd) }
+	cmd.WaitDelay = w.taskKillGrace()
 	cmd.Dir = cwd
 	cmd.Env = cmd.Environ()
 	for k, v := range envs {
@@ -2875,6 +2884,9 @@ func (w *Worker) runRunner(ctx context.Context, ru runner.Runner, cwd string, rc
 	}
 
 	err := cmd.Wait()
+	if ctx.Err() != nil && err != nil {
+		killProcessGroup(cmd)
+	}
 	if ticker != nil {
 		ticker.Stop()
 	}
@@ -2918,6 +2930,17 @@ func (w *Worker) runRunner(ctx context.Context, ru runner.Runner, cwd string, rc
 	w.logger.Debug("finished running command", "out", out)
 
 	return out, duration, err
+}
+
+// DefaultTaskKillGrace is the TaskKillGrace of a worker that sets none.
+const DefaultTaskKillGrace = 30 * time.Second
+
+// taskKillGrace returns the worker's TaskKillGrace, or the default.
+func (w *Worker) taskKillGrace() time.Duration {
+	if w.TaskKillGrace > 0 {
+		return w.TaskKillGrace
+	}
+	return DefaultTaskKillGrace
 }
 
 // dockerRunLabel marks the container of one docker run, with a value unique

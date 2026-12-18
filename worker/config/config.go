@@ -15,6 +15,7 @@ type Config struct {
 	ExclusiveTags bool   `mapstructure:"exclusive-tags"`
 	Concurrency   int    `mapstructure:"concurrency"`
 	DrainTimeout  string `mapstructure:"drain-timeout"`
+	TaskKillGrace string `mapstructure:"task-kill-grace"`
 
 	LogLevel string `mapstructure:"log-level"`
 }
