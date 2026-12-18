@@ -200,25 +200,15 @@ func runWorker(ctx context.Context, s pikoci.Service, c int, llvl string, name s
 	return workers, &wg, nil
 }
 
-// runGRPCWorker creates workers configured for gRPC streaming.
+// runGRPCWorker creates workers configured for gRPC streaming and starts them.
 func runGRPCWorker(ctx context.Context, s pikoci.Service, grpcClient workerv1.WorkerServiceClient, workerToken, grpcAddr string, c int, llvl string, name string, tags []string, exclusiveTags bool, taskKillGrace time.Duration) ([]*worker.Worker, *sync.WaitGroup, error) {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: parseSlogLevel(llvl)}))
 	logger = logger.With("service", "worker")
 
-	var workers []*worker.Worker
+	workers := newGRPCWorkers(logger, s, grpcClient, workerToken, grpcAddr, c, name, tags, exclusiveTags, taskKillGrace)
 	var wg sync.WaitGroup
-	for i := range c {
+	for _, w := range workers {
 		wg.Add(1)
-		workerName := name
-		if c > 1 {
-			workerName = fmt.Sprintf("%s-%d", name, i+1)
-		}
-		nlogger := logger.With("num", i+1, "name", workerName)
-		nlogger.Info(fmt.Sprintf("Starting gRPC Worker %d", i+1))
-		w := worker.NewGRPC(s, grpcClient, nlogger, workerName, Version, Commit, c, workerToken, grpcAddr, tags, exclusiveTags)
-		w.TaskKillGrace = taskKillGrace
-		workers = append(workers, w)
-
 		go func() {
 			defer wg.Done()
 			err := w.Run(ctx)
@@ -228,6 +218,23 @@ func runGRPCWorker(ctx context.Context, s pikoci.Service, grpcClient workerv1.Wo
 		}()
 	}
 	return workers, &wg, nil
+}
+
+// newGRPCWorkers builds c gRPC workers without starting them.
+func newGRPCWorkers(logger *slog.Logger, s pikoci.Service, grpcClient workerv1.WorkerServiceClient, workerToken, grpcAddr string, c int, name string, tags []string, exclusiveTags bool, taskKillGrace time.Duration) []*worker.Worker {
+	var workers []*worker.Worker
+	for i := range c {
+		workerName := name
+		if c > 1 {
+			workerName = fmt.Sprintf("%s-%d", name, i+1)
+		}
+		nlogger := logger.With("num", i+1, "name", workerName)
+		nlogger.Info(fmt.Sprintf("Starting gRPC Worker %d", i+1), "task_kill_grace", taskKillGrace)
+		w := worker.NewGRPC(s, grpcClient, nlogger, workerName, Version, Commit, c, workerToken, grpcAddr, tags, exclusiveTags)
+		w.TaskKillGrace = taskKillGrace
+		workers = append(workers, w)
+	}
+	return workers
 }
 
 // resolveGRPCTarget extracts the host:port from a URL for use as a gRPC target.

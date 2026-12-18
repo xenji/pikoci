@@ -1,7 +1,10 @@
 package cmd
 
 import (
+	"io"
+	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/pikoci/pikoci/worker"
 	"github.com/pikoci/pikoci/worker/config"
@@ -21,4 +24,13 @@ func TestWorkerConfig_TaskKillGrace(t *testing.T) {
 		require.NoError(t, workerViper.Unmarshal(&cfg))
 		assert.Equal(t, "9m", cfg.TaskKillGrace)
 	})
+}
+
+func TestNewGRPCWorkers_CarryTaskKillGrace(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	workers := newGRPCWorkers(logger, nil, nil, "token", "localhost:8080", 2, "w", nil, false, 9*time.Minute)
+	require.Len(t, workers, 2)
+	for _, w := range workers {
+		assert.Equal(t, 9*time.Minute, w.TaskKillGrace, w.Name)
+	}
 }
