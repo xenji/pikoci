@@ -79,6 +79,7 @@ pikoci worker \
 | `--tags` | | | no | Comma-separated worker tags for job/resource routing (e.g. `gpu,vpn`) |
 | `--exclusive-tags` | | `false` | no | When set, worker only handles work matching its tags (skips untagged jobs/resources) |
 | `--drain-timeout` | | `10m` | no | Max time to wait for in-flight jobs during graceful shutdown (`SIGQUIT`) |
+| `--task-kill-grace` | | `30s` | no | Time a cancelled or timed-out step's processes get between `SIGTERM` and `SIGKILL` (Unix: the step's whole process group). Raise it for steps that tear down slowly on `SIGTERM` |
 | `--log-level` | | `info` | no | Log level: `debug`, `info`, `warn`, `error` |
 | `--worker-token` | | | **yes** | Worker authentication token (from `pikoci worker-token` or server startup logs) |
 | `--config` | `-c` | | no | Path to a config file |
@@ -329,6 +330,8 @@ Standalone workers support the same two shutdown modes as the server:
 |--------|----------|
 | `SIGQUIT` | Stop accepting new jobs, wait for in-flight jobs to finish (up to `--drain-timeout`, default 10m), then exit. |
 | `SIGTERM` / `SIGINT` | Cancel running jobs and exit immediately. |
+
+On Unix every step runs in its own process group, so a terminal `Ctrl-C` reaches only the worker, which exits without waiting for the steps; their processes can outlive it. Under systemd (default `KillMode=control-group`) or in a container, the service manager stops them with the worker. Use `SIGQUIT` to let running steps finish.
 
 ```bash
 # Graceful shutdown

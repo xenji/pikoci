@@ -79,6 +79,11 @@ var workerCmd = &cobra.Command{
 			return fmt.Errorf("invalid drain-timeout %q: %w", cfg.DrainTimeout, err)
 		}
 
+		taskKillGrace, err := time.ParseDuration(cfg.TaskKillGrace)
+		if err != nil || taskKillGrace <= 0 {
+			return fmt.Errorf("invalid task-kill-grace %q: must be a positive duration", cfg.TaskKillGrace)
+		}
+
 		name := cfg.Name
 		if name == "" {
 			name = randomstring.HumanFriendlyEnglishString(16)
@@ -100,7 +105,7 @@ var workerCmd = &cobra.Command{
 			return fmt.Errorf("--exclusive-tags requires at least one --tags value")
 		}
 
-		workers, wg, err := runGRPCWorker(ctx, c, grpcClient, workerToken, grpcTarget, cfg.Concurrency, cfg.LogLevel, name, tags, cfg.ExclusiveTags)
+		workers, wg, err := runGRPCWorker(ctx, c, grpcClient, workerToken, grpcTarget, cfg.Concurrency, cfg.LogLevel, name, tags, cfg.ExclusiveTags, taskKillGrace)
 		if err != nil {
 			return fmt.Errorf("failed to start worker: %w", err)
 		}
@@ -157,6 +162,7 @@ func init() {
 	workerCmd.Flags().Bool("exclusive-tags", false, "When set, worker only handles work matching its tags (skips untagged jobs/resources)")
 	workerCmd.Flags().Int("concurrency", 1, "Number of workers to start in one instance")
 	workerCmd.Flags().String("drain-timeout", "10m", "Maximum time to wait for in-flight jobs to finish during graceful shutdown (SIGQUIT)")
+	workerCmd.Flags().String("task-kill-grace", worker.DefaultTaskKillGrace.String(), "Time a cancelled or timed-out step's processes get between SIGTERM and SIGKILL")
 	workerCmd.Flags().String("log-level", "info", "Sets the log level ('debug', 'info', 'warn', 'error')")
 	workerCmd.Flags().String("worker-token", "", "Worker authentication token (from 'pikoci worker-token' or server startup logs)")
 
@@ -195,7 +201,7 @@ func runWorker(ctx context.Context, s pikoci.Service, c int, llvl string, name s
 }
 
 // runGRPCWorker creates workers configured for gRPC streaming.
-func runGRPCWorker(ctx context.Context, s pikoci.Service, grpcClient workerv1.WorkerServiceClient, workerToken, grpcAddr string, c int, llvl string, name string, tags []string, exclusiveTags bool) ([]*worker.Worker, *sync.WaitGroup, error) {
+func runGRPCWorker(ctx context.Context, s pikoci.Service, grpcClient workerv1.WorkerServiceClient, workerToken, grpcAddr string, c int, llvl string, name string, tags []string, exclusiveTags bool, taskKillGrace time.Duration) ([]*worker.Worker, *sync.WaitGroup, error) {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: parseSlogLevel(llvl)}))
 	logger = logger.With("service", "worker")
 
@@ -210,6 +216,7 @@ func runGRPCWorker(ctx context.Context, s pikoci.Service, grpcClient workerv1.Wo
 		nlogger := logger.With("num", i+1, "name", workerName)
 		nlogger.Info(fmt.Sprintf("Starting gRPC Worker %d", i+1))
 		w := worker.NewGRPC(s, grpcClient, nlogger, workerName, Version, Commit, c, workerToken, grpcAddr, tags, exclusiveTags)
+		w.TaskKillGrace = taskKillGrace
 		workers = append(workers, w)
 
 		go func() {

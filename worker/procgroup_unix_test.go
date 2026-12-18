@@ -22,12 +22,9 @@ import (
 // A cancelled task must not leave its background processes running: one
 // child that exits on SIGTERM, one that ignores it and needs SIGKILL.
 func TestRunRunner_CancelKillsWholeProcessTree(t *testing.T) {
-	grace := taskKillGrace
-	taskKillGrace = time.Second
-	t.Cleanup(func() { taskKillGrace = grace })
-
 	ctrl := gomock.NewController(t)
 	w, _ := newTestWorker(ctrl)
+	w.TaskKillGrace = time.Second
 	cwd := t.TempDir()
 	pidFile := filepath.Join(cwd, "pids")
 
@@ -55,7 +52,7 @@ wait`},
 	select {
 	case err := <-finished:
 		require.Error(t, err)
-	case <-time.After(taskKillGrace + 5*time.Second):
+	case <-time.After(w.TaskKillGrace + 5*time.Second):
 		killPids(pids)
 		t.Fatal("runRunner did not return after cancel")
 	}
@@ -67,23 +64,64 @@ wait`},
 	killPids(pids)
 }
 
+// A step that ignores SIGTERM gets exactly the worker's TaskKillGrace before
+// SIGKILL: not the default, and not less.
+func TestRunRunner_CancelHonoursTaskKillGrace(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	w, _ := newTestWorker(ctrl)
+	w.TaskKillGrace = 1500 * time.Millisecond
+	cwd := t.TempDir()
+
+	ru := runner.Runner{Name: "exec", Run: utils.RunCommand{Path: "$path", Args: []string{"$args"}}}
+	rc := utils.RunnerCommand{
+		Runner: "exec",
+		Args:   []string{"-c", `trap '' TERM; echo $$ > pids; echo started >> pids; sleep 600`},
+		Params: map[string]string{"path": "/bin/sh"},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	finished := make(chan struct{})
+	go func() {
+		_, _, _ = w.runRunner(ctx, ru, cwd, rc, nil)
+		close(finished)
+	}()
+
+	waitForStarted(t, filepath.Join(cwd, "pids"))
+	cancelled := time.Now()
+	cancel()
+
+	select {
+	case <-finished:
+	case <-time.After(10 * time.Second):
+		t.Fatal("runRunner did not return after cancel")
+	}
+	elapsed := time.Since(cancelled)
+	assert.GreaterOrEqual(t, elapsed, w.TaskKillGrace, "SIGKILL came before the grace ran out")
+	assert.Less(t, elapsed, w.TaskKillGrace+3*time.Second, "the grace was not honoured")
+}
+
+// waitForStarted waits until the step wrote "started" to path.
+func waitForStarted(t *testing.T, path string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		data, err := os.ReadFile(path)
+		return err == nil && strings.Contains(string(data), "started")
+	}, 10*time.Second, 20*time.Millisecond)
+}
+
 // waitForPids reads the pid file the task writes once both children run.
 func waitForPids(t *testing.T, path string) []int {
 	t.Helper()
+	waitForStarted(t, path)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
 	var pids []int
-	require.Eventually(t, func() bool {
-		data, err := os.ReadFile(path)
-		if err != nil || !strings.Contains(string(data), "started") {
-			return false
+	for _, f := range strings.Fields(string(data)) {
+		if pid, err := strconv.Atoi(f); err == nil {
+			pids = append(pids, pid)
 		}
-		pids = nil
-		for _, f := range strings.Fields(string(data)) {
-			if pid, err := strconv.Atoi(f); err == nil {
-				pids = append(pids, pid)
-			}
-		}
-		return true
-	}, 10*time.Second, 20*time.Millisecond)
+	}
 	require.Len(t, pids, 2)
 	return pids
 }
